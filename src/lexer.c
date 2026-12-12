@@ -1,8 +1,7 @@
-// lexer.c — реализация лексического анализатора mysh.
-//
-// Разбор идёт по всему буферу сразу (а не по строке): '\' + перевод строки
-// и многострочные кавычки просто оказываются внутри одного буфера, который
-// драйвер дополняет новой строкой при LEX_NEED_MORE.
+// lexer.c: лексер.
+// Разбирается сразу весь накопленный текст, а не одна строка. Если команда
+// не закончена (кавычка, \ в конце), main дописывает следующую строку и
+// вызывает лексер заново.
 
 #include "lexer.h"
 
@@ -12,7 +11,7 @@
 typedef struct {
     const char *input;
     size_t pos;
-    size_t line;  // номер текущей строки, с 1
+    size_t line;  // текущая строка, считаем с 1
 } scanner_t;
 
 typedef struct {
@@ -20,7 +19,7 @@ typedef struct {
     const char *text;
 } operator_t;
 
-// Длинные операторы раньше коротких: правило максимального совпадения.
+// Длинные операторы стоят раньше коротких, чтобы && не разобрался как & &.
 static const operator_t OPERATORS[] = {
     {TOK_AND_DGREAT, "&>>"}, {TOK_AND_IF, "&&"}, {TOK_AND_GREAT, "&>"}, {TOK_OR_IF, "||"},
     {TOK_PIPE_AMP, "|&"},    {TOK_DGREAT, ">>"}, {TOK_LESSGREAT, "<>"}, {TOK_AMP, "&"},
@@ -58,8 +57,7 @@ lex_status_t lexer_tokenize(const char *input, token_list_t *out, char errbuf[LE
         }
         if (!complete || !scan_token(&scanner, &tokens)) {
             token_list_free(&tokens);
-            snprintf(errbuf, LEXER_ERRBUF_SIZE,
-                     "mysh: синтаксическая ошибка: неожиданный конец ввода");
+            snprintf(errbuf, LEXER_ERRBUF_SIZE, "mysh: syntax error: unexpected end of file");
             return LEX_NEED_MORE;
         }
     }
@@ -68,8 +66,8 @@ lex_status_t lexer_tokenize(const char *input, token_list_t *out, char errbuf[LE
     return LEX_OK;
 }
 
-// Один токен: перевод строки, комментарий, оператор или слово.
-// false — ввод оборвался посреди слова.
+// Читает один токен (или пропускает комментарий).
+// false, если текст кончился посреди слова.
 static bool scan_token(scanner_t *s, token_list_t *tokens)
 {
     char c = peek(s, 0);
@@ -80,7 +78,7 @@ static bool scan_token(scanner_t *s, token_list_t *tokens)
         return true;
     }
     if (c == '#') {
-        // пробелы уже пропущены, значит '#' стоит в начале слова
+        // пробелы уже пропущены, так что # здесь в начале слова
         while (peek(s, 0) != '\0' && peek(s, 0) != '\n') {
             advance(s, 1);
         }
@@ -96,7 +94,7 @@ static bool scan_token(scanner_t *s, token_list_t *tokens)
         word_free(&word);
         return false;
     }
-    // слово могло состоять из одного продолжения строки: "\<перевод строки>"
+    // после \ + перевод строки слово может оказаться пустым
     if (word.count == 0) {
         return true;
     }
@@ -118,7 +116,7 @@ static bool scan_operator(scanner_t *s, token_list_t *tokens)
     return false;
 }
 
-// Слово продолжается до метасимвола вне кавычек; a"b c"d — одно слово.
+// Слово идёт до первого метасимвола вне кавычек, поэтому a"b c"d одно слово.
 static bool scan_word(scanner_t *s, word_t *word)
 {
     for (;;) {
@@ -144,7 +142,7 @@ static bool scan_word(scanner_t *s, word_t *word)
     }
 }
 
-// '...' — все символы буквальны, включая '\' и перевод строки.
+// В одинарных кавычках всё берётся как есть, даже \ и перевод строки.
 static bool scan_single_quoted(scanner_t *s, word_t *word)
 {
     advance(s, 1);
@@ -161,8 +159,8 @@ static bool scan_single_quoted(scanner_t *s, word_t *word)
     return true;
 }
 
-// "..." — '\' экранирует только ", '\' и перевод строки (склейка),
-// перед другим символом остаётся обычным: "a\tb" даёт a\tb.
+// В двойных кавычках \ действует только перед ", \ и переводом строки.
+// Перед остальными символами он остаётся как есть: "a\tb" это a\tb.
 static bool scan_double_quoted(scanner_t *s, word_t *word)
 {
     advance(s, 1);
@@ -188,8 +186,8 @@ static bool scan_double_quoted(scanner_t *s, word_t *word)
     return true;
 }
 
-// '\' вне кавычек делает следующий символ буквальным; '\' + перевод
-// строки — продолжение команды, в слово ничего не попадает.
+// \ вне кавычек экранирует следующий символ.
+// \ + перевод строки значит, что команда продолжается, в слово это не идёт.
 static bool scan_backslash(scanner_t *s, word_t *word)
 {
     char next = peek(s, 1);
@@ -201,12 +199,12 @@ static bool scan_backslash(scanner_t *s, word_t *word)
         word_push(word, PART_LITERAL, next);
     }
     advance(s, 2);
-    // ввод оборвался сразу после продолжения строки: ждём следующую
+    // после \ + перевод строки текста нет, нужна следующая строка
     return next != '\n' || peek(s, 0) != '\0';
 }
 
-// Пробелы, табуляции и продолжения строк между токенами. false —
-// ввод оборвался сразу после продолжения строки.
+// Пропускает пробелы, табы и \ + перевод строки между токенами.
+// false, если после продолжения строки текст закончился.
 static bool skip_blanks(scanner_t *s)
 {
     for (;;) {
@@ -230,7 +228,7 @@ static bool is_metachar(char c)
     return c != '\0' && strchr(" \t\n|&;()<>", c) != NULL;
 }
 
-// За концом ввода возвращает '\0'.
+// За концом текста всегда '\0', за его пределы не читаем.
 static char peek(const scanner_t *s, size_t offset)
 {
     for (size_t i = 0; i < offset; i++) {

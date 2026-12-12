@@ -1,14 +1,15 @@
-// util.c — реализация общих вспомогательных функций (см. util.h).
+// util.c: выделение памяти и strbuf_t.
 
 #include "util.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum {
-    INITIAL_CAPACITY = 16,  // начальный размер растущих массивов и строк
-    GROWTH_FACTOR = 2,  // во сколько раз растёт массив при нехватке места
+    INITIAL_CAPACITY = 16,  // размер массива при первом выделении
+    GROWTH_FACTOR = 2,  // при нехватке места размер удваивается
 };
 
 [[noreturn]] static void out_of_memory(void);
@@ -58,9 +59,17 @@ void grow_array(void **items, size_t count, size_t *cap, size_t item_size)
     *cap = new_cap;
 }
 
+void flush_all(void)
+{
+    if (fflush(NULL) != 0) {
+        fprintf(stderr, "mysh: write: %s\n", strerror(errno));
+        clearerr(stdout);
+    }
+}
+
 void strbuf_push(strbuf_t *buf, char c)
 {
-    // +1 — место под завершающий '\0' в strbuf_take
+    // +1 под '\0', его добавит strbuf_take
     if (buf->len + 1 >= buf->cap) {
         size_t new_cap = (buf->cap == 0) ? INITIAL_CAPACITY : buf->cap * GROWTH_FACTOR;
         buf->data = xrealloc(buf->data, new_cap);
@@ -97,6 +106,6 @@ void strbuf_free(strbuf_t *buf)
 
 static void out_of_memory(void)
 {
-    fputs("mysh: malloc: не хватает памяти\n", stderr);
+    fputs("mysh: malloc: Cannot allocate memory\n", stderr);
     exit(EXIT_FAILURE);
 }

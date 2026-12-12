@@ -1,4 +1,4 @@
-// word.c — реализация слова со сведениями о кавычках (см. word.h).
+// word.c: работа со словами (word_t).
 
 #include "word.h"
 
@@ -16,8 +16,7 @@ void word_begin_part(word_t *word, part_kind_t kind)
     }
 }
 
-// Часть — обычная malloc-строка; символ дописывается через realloc
-// (слова короткие, это не критично).
+// Каждый символ дописываем через realloc. Это медленно, но слова короткие.
 void word_push(word_t *word, part_kind_t kind, char c)
 {
     word_begin_part(word, kind);
@@ -58,7 +57,7 @@ void word_format(const word_t *word, strbuf_t *out)
 
 static void append_part(word_t *word, part_kind_t kind)
 {
-    grow_array((void **)&word->parts, word->count, &word->cap, sizeof(word_part_t));
+    word->parts = xrealloc(word->parts, (word->count + 1) * sizeof(word_part_t));
     word->parts[word->count].kind = kind;
     word->parts[word->count].text = xstrdup("");
     word->count++;
@@ -86,7 +85,7 @@ static void format_part(const word_part_t *part, strbuf_t *out)
     }
 }
 
-// '...' не может содержать ', поэтому ' записывается как \'.
+// Внутри '...' нельзя написать ', поэтому ' выводим отдельно как \'.
 static void format_literal(const char *text, strbuf_t *out)
 {
     bool open = false;

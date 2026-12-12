@@ -1,4 +1,4 @@
-// token.c — реализация списка токенов и их отладочной печати.
+// token.c: список токенов и его печать для --dump-tokens.
 
 #include "token.h"
 
@@ -50,7 +50,7 @@ const char *token_type_name(token_type_t type)
     return TOKEN_NAMES[type];
 }
 
-// WORD    [echo] plain   или с частями: WORD    [a b] plain+dquoted
+// формат: WORD    [a b] plain+dquoted (текст слова и виды его частей)
 static void dump_word(const word_t *word, FILE *out)
 {
     static const char *const PART_NAMES[] = {
