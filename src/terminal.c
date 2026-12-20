@@ -51,9 +51,9 @@ bool terminal_set_raw(terminal_t *terminal, bool raw)
     struct termios mode = terminal->cooked;
     if (raw) {
         mode.c_lflag &= (tcflag_t) ~(ICANON | ECHO);  // ISIG не трогаем, см. terminal.h
-        mode.c_iflag &= (tcflag_t)~IXON;  // чтобы Ctrl-S не замораживал вывод
-        mode.c_cc[VMIN] = 1;   // read возвращается после каждого байта
-        mode.c_cc[VTIME] = 0;  // и ждёт без таймаута
+        mode.c_iflag &= (tcflag_t)~IXON;              // чтобы Ctrl-S не замораживал вывод
+        mode.c_cc[VMIN] = 1;                          // read возвращается после каждого байта
+        mode.c_cc[VTIME] = 0;                         // и ждёт без таймаута
     }
 
     if (!apply_mode(terminal, &mode)) {

@@ -82,7 +82,8 @@ bool signals_take_sigchld(void)
 wait_result_t signals_wait_readable(int fd, int timeout_ms)
 {
     // пока проверяем флаг, SIGINT заблокирован. pselect разблокирует его
-    // только на время ожидания, так сигнал не проскочит между проверкой и ожиданием
+    // только на время ожидания, так сигнал не проскочит между проверкой и
+    // ожиданием
     sigset_t block;
     sigset_t old;
     sigemptyset(&block);

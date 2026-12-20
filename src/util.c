@@ -9,7 +9,7 @@
 
 enum {
     INITIAL_CAPACITY = 16,  // размер массива при первом выделении
-    GROWTH_FACTOR = 2,  // при нехватке места размер удваивается
+    GROWTH_FACTOR = 2,      // при нехватке места размер удваивается
 };
 
 [[noreturn]] static void out_of_memory(void);

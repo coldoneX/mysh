@@ -16,8 +16,8 @@
 typedef struct {
     int last_status;      // код последней команды
     bool exit_requested;  // exit попросил завершиться
-    bool exit_warned;  // exit уже предупредил про остановленные задания
-    bool interactive;  // работаем с терминалом, есть управление заданиями
+    bool exit_warned;     // exit уже предупредил про остановленные задания
+    bool interactive;     // работаем с терминалом, есть управление заданиями
     terminal_t terminal;
     job_table_t jobs;
 } exec_state_t;

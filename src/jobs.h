@@ -33,12 +33,12 @@ typedef enum {
 } job_state_t;
 
 typedef struct {
-    int id;  // номер в таблице, 0 если задание ещё не добавлено
+    int id;      // номер в таблице, 0 если задание ещё не добавлено
     pid_t pgid;  // 0 без управления заданиями
     proc_t *procs;
     size_t proc_count;
-    char *command;    // текст для jobs и fg, может быть NULL
-    bool background;  // запущено с &, jobs допишет " &"
+    char *command;         // текст для jobs и fg, может быть NULL
+    bool background;       // запущено с &, jobs допишет " &"
     job_state_t reported;  // о каком состоянии уже сообщили пользователю
 } job_t;
 
@@ -105,7 +105,8 @@ void jobs_report(job_table_t *table, FILE *out);
 void jobs_print(job_table_t *table, FILE *out);
 
 // Ждать, пока задание не завершится или не остановится. Из таблицы
-// не удаляет, возвращает код. По Ctrl-C прерывается, тогда *interrupted == true.
+// не удаляет, возвращает код. По Ctrl-C прерывается, тогда *interrupted ==
+// true.
 int jobs_wait_job(job_table_t *table, job_t *job, bool *interrupted);
 
 // Дождаться всех заданий (wait без аргументов). Возвращает 0,

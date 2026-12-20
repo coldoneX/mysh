@@ -14,7 +14,7 @@
 #include "signals.h"
 #include "util.h"
 
-#define EXIT_SIGNAL_BASE 128  // процесс убит или остановлен сигналом N: код 128 + N
+#define EXIT_SIGNAL_BASE 128   // процесс убит или остановлен сигналом N: код 128 + N
 #define STATE_COLUMN_WIDTH 24  // ширина колонки Running/Stopped в jobs
 #define STATE_TEXT_SIZE 64
 
@@ -624,7 +624,8 @@ static void remove_done_reported(job_table_t *table)
     while (i < table->count) {
         job_t *job = table->items[i];
         if (job_state(job) == JOB_DONE && job->reported == JOB_DONE) {
-            jobs_remove(table, job);  // после удаления элементы сдвинулись, i не увеличиваем
+            jobs_remove(table,
+                        job);  // после удаления элементы сдвинулись, i не увеличиваем
         } else {
             i++;
         }

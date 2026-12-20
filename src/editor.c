@@ -29,7 +29,7 @@ enum {
     KEY_INTERRUPT = -2,  // Ctrl-C (пришёл SIGINT)
     KEY_LEFT = 256,      // ESC [ D
     KEY_RIGHT,           // ESC [ C
-    KEY_UNKNOWN,  // другие ESC-последовательности, их пропускаем
+    KEY_UNKNOWN,         // другие ESC-последовательности, их пропускаем
 };
 
 enum {

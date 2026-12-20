@@ -21,18 +21,18 @@
 
 enum {
     EXIT_CANNOT_EXEC = 126,  // команда есть, но запустить нельзя (нет прав, каталог)
-    EXIT_NOT_FOUND = 127,  // команда не найдена
+    EXIT_NOT_FOUND = 127,    // команда не найдена
     NO_FD = -1,
     REDIR_FILE_MODE = 0666,  // права для нового файла, umask применится сам
-    SAVED_FD_MIN = 10,  // копии stdin/out/err кладём на номера от 10, чтобы не мешали
-    STD_FD_COUNT = 3,  // stdin, stdout, stderr
+    SAVED_FD_MIN = 10,       // копии stdin/out/err кладём на номера от 10, чтобы не мешали
+    STD_FD_COUNT = 3,        // stdin, stdout, stderr
 };
 
 // Какие дескрипторы потомок должен поставить себе перед запуском команды.
 typedef struct {
-    int in;      // будет stdin
-    int out;     // будет stdout
-    int unused;  // ненужный потомку конец канала, его закрыть
+    int in;              // будет stdin
+    int out;             // будет stdout
+    int unused;          // ненужный потомку конец канала, его закрыть
     bool stderr_to_out;  // для |&: stderr туда же, куда stdout
 } fd_plan_t;
 
@@ -93,7 +93,8 @@ void executor_run(const ast_node_t *root, exec_state_t *state)
     // предупреждение от exit действует только до следующей команды
     bool was_warned = state->exit_warned;
 
-    jobs_update(&state->jobs);  // сначала собрать статусы процессов, которые уже закончились
+    jobs_update(&state->jobs);  // сначала собрать статусы процессов, которые уже
+                                // закончились
     exec_node(root, state);
 
     if (was_warned && !state->exit_requested) {
@@ -147,7 +148,8 @@ static int run_command(const ast_node_t *node, exec_state_t *state)
     if (command_core(node)->kind == AST_SIMPLE) {
         return run_simple(node, state);
     }
-    return run_foreground(node, NULL, state);  // подоболочка всегда в отдельном процессе
+    return run_foreground(node, NULL,
+                          state);  // подоболочка всегда в отдельном процессе
 }
 
 // Слова раскрываем здесь же, потому что по первому слову решаем,
