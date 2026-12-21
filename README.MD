@@ -1,35 +1,43 @@
-# mysh — командный интерпретатор
+# mysh
 
-Учебный командный интерпретатор для UNIX/Linux на C23. Эталон поведения — bash.
-Подробное описание возможностей, архитектуры и модели исполнения — в [report.md](report.md).
+Командный интерпретатор на C23, учебный проект. Ведёт себя в основном как bash: конвейеры, перенаправления, списки команд, фоновые задания и Ctrl-Z. Что именно сделано и как оно устроено внутри, описано в [report.md](report.md).
 
 ## Сборка
 
-Нужны `make` и `gcc` или `clang`.
+Нужны `make` и `gcc` или `clang`. Обычная сборка:
 
 ```sh
-make              # обычная сборка: ./mysh
-make debug        # отладочная: -g -fsanitize=address,undefined
-make clean        # удалить результаты сборки
-make CC=clang     # сборка другим компилятором
+make
 ```
+
+Получится файл `./mysh`. Собрать другим компилятором можно так: `make CC=clang`. Отладочная версия с `-g` и санитайзерами собирается через `make debug`, а `make clean` удаляет всё собранное.
 
 ## Запуск
 
+Без аргументов mysh работает интерактивно, если запущен из терминала:
+
 ```sh
-./mysh                    # интерактивный режим (stdin — терминал)
-./mysh -c 'echo hi | cat' # выполнить одну строку
-./mysh < script.sh        # читать команды из стандартного ввода
-./mysh --dump-tokens -c 'echo "a b" | cat'   # поток лексем
-./mysh --dump-ast -c 'a && b | c &'          # дерево команд
+./mysh
+```
+
+Выйти можно командой `exit` или нажав Ctrl-D на пустой строке.
+
+Одну строку можно выполнить через `-c`, а скрипт подать на стандартный ввод:
+
+```sh
+./mysh -c 'echo hi | cat'
+./mysh < script.sh
+```
+
+Для отладки есть два режима, которые ничего не выполняют, а только печатают результат разбора:
+
+```sh
+./mysh --dump-tokens -c 'echo "a b" | cat'
+./mysh --dump-ast -c 'a && b | c &'
 ```
 
 ## Проверки
 
-```sh
-make test       # автотесты из tests/test.c
-make valgrind   # те же тесты под valgrind
-make debug      # сборка с ASan и UBSan
-make format     # clang-format --dry-run --Werror
-make tidy       # clang-tidy
-```
+`make test` собирает и запускает автотесты из `tests/test.c`, `make valgrind` прогоняет те же тесты под valgrind. Оформление кода проверяется через `make format` (clang-format), статический анализ через `make tidy` (clang-tidy).
+
+На macOS valgrind не работает, вместо него можно собрать `make debug` и запустить `make test`: ошибки памяти поймает AddressSanitizer.

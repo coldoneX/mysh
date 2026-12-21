@@ -19,6 +19,8 @@
 #include "expand.h"
 #include "signals.h"
 
+extern char **environ;  // окружение процесса, его читает execvp
+
 enum {
     EXIT_CANNOT_EXEC = 126,  // команда есть, но запустить нельзя (нет прав, каталог)
     EXIT_NOT_FOUND = 127,    // команда не найдена
@@ -58,11 +60,11 @@ static int exec_simple_in_child(char **argv, exec_state_t *state);
 [[noreturn]] static void run_in_subshell(const ast_node_t *body, exec_state_t *state);
 static exec_state_t subprocess_state(const exec_state_t *state);
 static void join_process_group(const exec_state_t *state, pid_t pgid, bool foreground);
-static int exec_program(char **argv);
+static int exec_program(char **argv, const exec_state_t *state);
 
 static const ast_node_t *command_core(const ast_node_t *node);
-static bool apply_redirects(const ast_node_t *node);
-static bool open_redirect(const ast_node_t *redir);
+static bool apply_redirects(const ast_node_t *node, const exec_state_t *state);
+static bool open_redirect(const ast_node_t *redir, const exec_state_t *state);
 static bool save_std_fds(int saved[STD_FD_COUNT]);
 static void restore_std_fds(int saved[STD_FD_COUNT]);
 static bool move_fd(int from, int to);
@@ -77,6 +79,7 @@ bool executor_init(exec_state_t *state, bool interactive)
 {
     state->interactive = interactive;
     state->jobs.job_control = interactive;
+    vars_import(&state->vars, environ);
 
     if (!interactive) {
         return true;
@@ -105,6 +108,7 @@ void executor_run(const ast_node_t *root, exec_state_t *state)
 void executor_state_free(exec_state_t *state)
 {
     jobs_free(&state->jobs);
+    vars_free(&state->vars);
 }
 
 // После каждой команды проверяем exit_requested, чтобы в "a; exit; b"
@@ -158,7 +162,7 @@ static int run_simple(const ast_node_t *node, exec_state_t *state)
 {
     const ast_node_t *core = command_core(node);
     size_t argc;
-    char **argv = expand_words(core->simple.words, core->simple.count, &argc);
+    char **argv = expand_words(core->simple.words, core->simple.count, state, &argc);
     int status;
 
     if (argc == 0) {
@@ -186,7 +190,7 @@ static int run_in_shell(const ast_node_t *node, char **argv, exec_state_t *state
 
     int status = EXIT_SUCCESS;
 
-    if (!apply_redirects(node)) {
+    if (!apply_redirects(node, state)) {
         status = EXIT_FAILURE;
     } else if (argv != NULL) {
         status = builtin_run(argv, state);
@@ -203,7 +207,7 @@ static int run_in_shell(const ast_node_t *node, char **argv, exec_state_t *state
 // в неинтерактивном режиме shell завершается, в интерактивном работает дальше.
 static int run_exec(const ast_node_t *node, char **argv, size_t argc, exec_state_t *state)
 {
-    if (!apply_redirects(node)) {
+    if (!apply_redirects(node, state)) {
         state->exit_requested = !state->interactive;
         return EXIT_FAILURE;
     }
@@ -216,7 +220,7 @@ static int run_exec(const ast_node_t *node, char **argv, size_t argc, exec_state
         signals_reset_child();  // программе нужны обычные обработчики сигналов
     }
 
-    int status = exec_program(argv + 1);
+    int status = exec_program(argv + 1, state);
 
     if (state->interactive) {
         signals_init_shell();
@@ -378,7 +382,7 @@ static void child_run(const ast_node_t *node, char **argv, const exec_state_t *s
     }
 
     // сначала каналы, потом перенаправления команды, и только потом |&
-    if (!apply_redirects(node)) {
+    if (!apply_redirects(node, state)) {
         _exit(EXIT_FAILURE);
     }
     if (fds.stderr_to_out && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
@@ -393,7 +397,7 @@ static void child_run(const ast_node_t *node, char **argv, const exec_state_t *s
             char **own = NULL;
             if (argv == NULL) {
                 size_t argc;
-                own = expand_words(core->simple.words, core->simple.count, &argc);
+                own = expand_words(core->simple.words, core->simple.count, &local, &argc);
                 argv = own;
             }
             int status = exec_simple_in_child(argv, &local);
@@ -428,7 +432,7 @@ static int exec_simple_in_child(char **argv, exec_state_t *state)
         // exit тут завершит только потомка
         return flush_stdout(builtin_run(argv, state));
     }
-    return exec_program(argv);
+    return exec_program(argv, state);
 }
 
 // Подоболочка работает со своей копией состояния, поэтому cd и exit внутри
@@ -464,17 +468,27 @@ static void join_process_group(const exec_state_t *state, pid_t pgid, bool foreg
     }
 }
 
-// execvp сам ищет программу по PATH и передаёт ей окружение shell.
+// execvp ищет программу по PATH и передаёт ей environ. Поэтому перед ним
+// подменяем environ на экспортируемые переменные (доп 1). На macOS нет
+// execvpe, а так работает везде.
 // Возвращается только при ошибке, с кодом 126 или 127.
-static int exec_program(char **argv)
+static int exec_program(char **argv, const exec_state_t *state)
 {
     if (argv[0] == NULL) {
         return EXIT_SUCCESS;
     }
 
+    char **envp = vars_environ(&state->vars);
+    char **saved = environ;
+
     flush_all();
+    environ = envp;
     execvp(argv[0], argv);
     int err = errno;
+
+    // exec не удался: возвращаем старое окружение (это важно для exec в shell)
+    environ = saved;
+    vars_environ_free(envp);
 
     report_exec_failure(argv[0], err);
     return (err == ENOENT) ? EXIT_NOT_FOUND : EXIT_CANNOT_EXEC;
@@ -491,17 +505,17 @@ static const ast_node_t *command_core(const ast_node_t *node)
 
 // Перенаправления по порядку слева направо (внешний узел первый).
 // На первой ошибке останавливаемся, команда тогда не запускается.
-static bool apply_redirects(const ast_node_t *node)
+static bool apply_redirects(const ast_node_t *node, const exec_state_t *state)
 {
     for (; node->kind == AST_REDIR; node = node->unary.child) {
-        if (!open_redirect(node)) {
+        if (!open_redirect(node, state)) {
             return false;
         }
     }
     return true;
 }
 
-static bool open_redirect(const ast_node_t *redir)
+static bool open_redirect(const ast_node_t *redir, const exec_state_t *state)
 {
     int flags = O_RDONLY;
     int target_fd = STDIN_FILENO;
@@ -524,7 +538,10 @@ static bool open_redirect(const ast_node_t *redir)
             break;
     }
 
-    char *path = expand_word(&redir->unary.target);
+    char *path = expand_redirect_target(&redir->unary.target, state);
+    if (path == NULL) {
+        return false;
+    }
     int fd = open(path, flags | O_CLOEXEC, REDIR_FILE_MODE);
     if (fd < 0) {
         report_errno(path);

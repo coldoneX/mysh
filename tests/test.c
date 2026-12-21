@@ -84,6 +84,18 @@ static const test_case_t TESTS[] = {
     {"ошибка ;;", "echo a ;; echo b", "", 2},
     {"незакрытая кавычка", "echo 'abc", "", 2},
     {"| в конце", "echo a |", "", 2},
+
+    // доп 1: переменные
+    {"set и $", "set x 'a   b'; printf '[%s]' $x \"$x\"; echo", "[a][b][a   b]\n", 0},
+    {"$?", "false; echo $?; echo $?", "1\n0\n", 0},
+    {"$ без имени", "echo $ a$ \"$\"", "$ a$ $\n", 0},
+    {"нет подстановки", "set x 1; echo '$x' \\$x \"\\$x\"", "$x $x $x\n", 0},
+    {"пустая переменная", "set e ''; printf '[%s]' $e \"$e\" $nope; echo", "[]\n", 0},
+    {"unset", "set x 1; unset x; echo [$x]", "[]\n", 0},
+    {"export", "set g hi; export g; sh -c 'echo $g'", "hi\n", 0},
+    {"без export", "set h hi; sh -c 'echo [$h]'", "[]\n", 0},
+    {"плохое имя", "set 1a b", "", 1},
+    {"ambiguous redirect", "set f 'a b'; echo x > $f", "", 1},
 };
 
 enum { TEST_COUNT = sizeof TESTS / sizeof TESTS[0] };

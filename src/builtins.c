@@ -54,6 +54,9 @@ static int builtin_kill(char *const argv[], exec_state_t *state);
 static int builtin_wait(char *const argv[], exec_state_t *state);
 static int builtin_disown(char *const argv[], exec_state_t *state);
 static int builtin_umask(char *const argv[], exec_state_t *state);
+static int builtin_set(char *const argv[], exec_state_t *state);
+static int builtin_unset(char *const argv[], exec_state_t *state);
+static int builtin_export(char *const argv[], exec_state_t *state);
 
 static const builtin_t BUILTINS[] = {
     {"cd", builtin_cd, "cd [каталог]", "сменить текущий каталог"},
@@ -69,6 +72,9 @@ static const builtin_t BUILTINS[] = {
     {"kill", builtin_kill, "kill [-s сигнал] цель ...", "послать сигнал процессу или заданию"},
     {"wait", builtin_wait, "wait [pid|%n]", "дождаться завершения заданий"},
     {"disown", builtin_disown, "disown [%n]", "убрать задание из таблицы заданий"},
+    {"set", builtin_set, "set имя значение", "задать переменную"},
+    {"unset", builtin_unset, "unset имя", "удалить переменную"},
+    {"export", builtin_export, "export имя", "передавать переменную программам"},
 };
 
 #define BUILTIN_COUNT (sizeof BUILTINS / sizeof BUILTINS[0])
@@ -87,6 +93,7 @@ static const builtin_t *find_builtin(const char *name);
 static size_t count_args(char *const argv[]);
 static bool parse_long(const char *text, long *value);
 static bool is_echo_option(const char *arg);
+static bool check_name(const char *command, const char *name);
 
 static job_t *resolve_job(const char *command, const char *arg, const exec_state_t *state);
 static bool require_job_control(const char *command, const exec_state_t *state);
@@ -107,8 +114,6 @@ int builtin_run(char *const argv[], exec_state_t *state)
 
 static int builtin_cd(char *const argv[], exec_state_t *state)
 {
-    (void)state;
-
     size_t argc = count_args(argv);
     if (argc > 2) {
         fprintf(stderr, "mysh: cd: too many arguments\n");
@@ -119,7 +124,7 @@ static int builtin_cd(char *const argv[], exec_state_t *state)
     if (argc == 2) {
         dir = argv[1];
     } else {
-        dir = getenv("HOME");
+        dir = vars_get(&state->vars, "HOME");
         if (dir == NULL) {
             fprintf(stderr, "mysh: cd: HOME not set\n");
             return EXIT_FAILURE;
@@ -362,6 +367,56 @@ static int builtin_wait(char *const argv[], exec_state_t *state)
         status = wait_for_target(argv[i], state);
     }
     return status;
+}
+
+// Переменные (доп 1). У bash это name=value, по ТЗ упрощённо set name value.
+static int builtin_set(char *const argv[], exec_state_t *state)
+{
+    if (count_args(argv) != 3) {
+        fprintf(stderr, "mysh: set: usage: set name value\n");
+        return EXIT_USAGE_ERROR;
+    }
+    if (!check_name("set", argv[1])) {
+        return EXIT_FAILURE;
+    }
+    vars_set(&state->vars, argv[1], argv[2]);
+    return EXIT_SUCCESS;
+}
+
+static int builtin_unset(char *const argv[], exec_state_t *state)
+{
+    int status = EXIT_SUCCESS;
+    for (size_t i = 1; argv[i] != NULL; i++) {
+        if (check_name("unset", argv[i])) {
+            vars_unset(&state->vars, argv[i]);
+        } else {
+            status = EXIT_FAILURE;
+        }
+    }
+    return status;
+}
+
+// Переменная уйдёт в окружение программ, которые запустим после этого.
+static int builtin_export(char *const argv[], exec_state_t *state)
+{
+    int status = EXIT_SUCCESS;
+    for (size_t i = 1; argv[i] != NULL; i++) {
+        if (check_name("export", argv[i])) {
+            vars_export(&state->vars, argv[i]);
+        } else {
+            status = EXIT_FAILURE;
+        }
+    }
+    return status;
+}
+
+static bool check_name(const char *command, const char *name)
+{
+    if (vars_valid_name(name)) {
+        return true;
+    }
+    fprintf(stderr, "mysh: %s: `%s': not a valid identifier\n", command, name);
+    return false;
 }
 
 static const builtin_t *find_builtin(const char *name)

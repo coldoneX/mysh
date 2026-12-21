@@ -11,6 +11,7 @@
 #include "ast.h"
 #include "jobs.h"
 #include "terminal.h"
+#include "vars.h"
 
 // Создаётся как {0}, потом executor_init, в конце executor_state_free.
 typedef struct {
@@ -20,6 +21,7 @@ typedef struct {
     bool interactive;     // работаем с терминалом, есть управление заданиями
     terminal_t terminal;
     job_table_t jobs;
+    vars_t vars;  // переменные (доп 1)
 } exec_state_t;
 
 // В интерактивном режиме забирает терминал себе (terminal.h).
@@ -32,4 +34,4 @@ void executor_run(const ast_node_t *root, exec_state_t *state);
 
 void executor_state_free(exec_state_t *state);
 
-#endif  // MYSH_EXECUTOR_H
+#endif

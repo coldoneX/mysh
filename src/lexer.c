@@ -159,8 +159,9 @@ static bool scan_single_quoted(scanner_t *s, word_t *word)
     return true;
 }
 
-// В двойных кавычках \ действует только перед ", \ и переводом строки.
+// В двойных кавычках \ действует только перед ", \, $ и переводом строки.
 // Перед остальными символами он остаётся как есть: "a\tb" это a\tb.
+// \$ кладём как LITERAL, чтобы expand не принял его за переменную.
 static bool scan_double_quoted(scanner_t *s, word_t *word)
 {
     advance(s, 1);
@@ -176,6 +177,9 @@ static bool scan_double_quoted(scanner_t *s, word_t *word)
             advance(s, 2);
         } else if (c == '\\' && (next == '"' || next == '\\')) {
             word_push(word, PART_DQUOTED, next);
+            advance(s, 2);
+        } else if (c == '\\' && next == '$') {
+            word_push(word, PART_LITERAL, '$');
             advance(s, 2);
         } else {
             word_push(word, PART_DQUOTED, c);
