@@ -1,7 +1,5 @@
-// vars.h: переменные интерпретатора (доп 1).
-// Таблица лежит в exec_state_t, глобальной переменной нет. При старте в неё
-// копируется окружение процесса, такие переменные сразу помечены export.
-// Дочернему процессу передаются только помеченные export.
+// Переменные шелла. При запуске сюда копируется окружение, эти переменные
+// сразу считаются экспортированными. Программам уходят только экспортированные.
 
 #ifndef MYSH_VARS_H
 #define MYSH_VARS_H
@@ -11,7 +9,7 @@
 
 typedef struct {
     char *name;
-    char *value;  // NULL, если сделали export, а значения ещё нет
+    char *value;  // NULL, если был export без set
     bool exported;
 } var_t;
 
@@ -21,22 +19,22 @@ typedef struct {
     size_t cap;
 } vars_t;
 
-// Скопировать переменные из массива "ИМЯ=значение" (из environ).
+// берёт строки вида ИМЯ=значение, обычно из environ
 void vars_import(vars_t *vars, char *const *environment);
 
-// Значение или NULL, если переменной нет.
+// NULL, если такой переменной нет
 const char *vars_get(const vars_t *vars, const char *name);
 void vars_set(vars_t *vars, const char *name, const char *value);
 void vars_unset(vars_t *vars, const char *name);
 void vars_export(vars_t *vars, const char *name);
 
-// Имя по ТЗ: [A-Za-z_][A-Za-z0-9_]*
+// буква или _, дальше буквы, цифры и _
 bool vars_valid_name(const char *name);
 
-// Массив "ИМЯ=значение" для exec, в конце NULL. Освобождать vars_environ_free.
+// окружение для запускаемой программы, в конце NULL
 char **vars_environ(const vars_t *vars);
 void vars_environ_free(char **environment);
 
 void vars_free(vars_t *vars);
 
-#endif  // MYSH_VARS_H
+#endif

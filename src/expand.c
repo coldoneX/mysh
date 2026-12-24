@@ -1,7 +1,6 @@
-// expand.c: раскрытие слов в аргументы.
-// Идём по символам слова и собираем текущее поле. Для каждого символа
-// знаем, был ли он в кавычках: пробел из $x вне кавычек заканчивает поле,
-// а в кавычках остаётся обычным символом.
+// Слово разбирается посимвольно и собирается в поле (аргумент). Для каждого
+// символа учитывается, был ли он в кавычках: от этого зависят разбиение
+// по пробелам и шаблоны.
 
 #include "expand.h"
 
@@ -10,15 +9,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { STATUS_TEXT_SIZE = 16 };  // под код возврата в виде текста
+#include "pattern.h"
 
-// Поле, которое собирается сейчас.
+enum { STATUS_TEXT_SIZE = 16 };  // буфер под $?
+
 typedef struct {
     strbuf_t text;
-    bool started;  // поле есть, даже если пустое ("" или '')
+    strbuf_t pattern;  // текст для pattern.c, символы из кавычек экранированы
+    bool started;      // поле есть, даже если пустое ("")
+    bool has_glob;     // есть * ? или [ не в кавычках
 } field_t;
 
-// Готовые поля всех слов команды.
 typedef struct {
     char **items;
     size_t count;
@@ -35,7 +36,7 @@ static void expand_one(const word_t *word, builder_t *b);
 static void expand_text(const char *text, bool quoted, builder_t *b);
 static size_t expand_dollar(const char *text, size_t pos, bool quoted, builder_t *b);
 static void add_value(const char *value, bool quoted, builder_t *b);
-static void add_char(builder_t *b, char c);
+static void add_char(builder_t *b, char c, bool quoted);
 static void finish_field(builder_t *b);
 static void push_field(fields_t *fields, char *text);
 
@@ -47,7 +48,7 @@ char **expand_words(const word_t *words, size_t count, const exec_state_t *state
     for (size_t i = 0; i < count; i++) {
         expand_one(&words[i], &b);
     }
-    push_field(&fields, NULL);  // NULL в конце для execvp
+    push_field(&fields, NULL);  // execvp нужен NULL в конце
     *argc = fields.count - 1;
     return fields.items;
 }
@@ -89,11 +90,11 @@ static void expand_one(const word_t *word, builder_t *b)
         const word_part_t *part = &word->parts[i];
 
         if (part->kind != PART_PLAIN) {
-            b->field.started = true;  // кавычки дают поле, даже пустое
+            b->field.started = true;
         }
         if (part->kind == PART_LITERAL) {
             for (const char *p = part->text; *p != '\0'; p++) {
-                add_char(b, *p);  // в '...' и после \ ничего не подставляем
+                add_char(b, *p, true);  // без подстановок
             }
         } else {
             expand_text(part->text, part->kind == PART_DQUOTED, b);
@@ -102,7 +103,7 @@ static void expand_one(const word_t *word, builder_t *b)
     finish_field(b);
 }
 
-// Часть без кавычек или в "...": обычные символы и $.
+// часть без кавычек или в "...", тут может быть $
 static void expand_text(const char *text, bool quoted, builder_t *b)
 {
     size_t pos = 0;
@@ -110,14 +111,13 @@ static void expand_text(const char *text, bool quoted, builder_t *b)
         if (text[pos] == '$') {
             pos = expand_dollar(text, pos, quoted, b);
         } else {
-            add_char(b, text[pos]);
+            add_char(b, text[pos], quoted);
             pos++;
         }
     }
 }
 
-// text[pos] это '$'. Возвращает позицию после подстановки.
-// Если после $ нет ни имени, ни '?', то $ обычный символ.
+// text[pos] это $. Если за ним не имя и не ?, то это просто символ $
 static size_t expand_dollar(const char *text, size_t pos, bool quoted, builder_t *b)
 {
     if (text[pos + 1] == '?') {
@@ -134,7 +134,7 @@ static size_t expand_dollar(const char *text, size_t pos, bool quoted, builder_t
         }
     }
     if (end == pos + 1) {
-        add_char(b, '$');
+        add_char(b, '$', quoted);
         return pos + 1;
     }
 
@@ -149,7 +149,7 @@ static size_t expand_dollar(const char *text, size_t pos, bool quoted, builder_t
     return end;
 }
 
-// Значение подстановки. Вне кавычек пробелы делят его на поля.
+// вне кавычек значение делится по пробелам
 static void add_value(const char *value, bool quoted, builder_t *b)
 {
     for (const char *p = value; *p != '\0'; p++) {
@@ -157,25 +157,54 @@ static void add_value(const char *value, bool quoted, builder_t *b)
         if (!quoted && blank) {
             finish_field(b);
         } else {
-            add_char(b, *p);
+            add_char(b, *p, quoted);
         }
     }
 }
 
-static void add_char(builder_t *b, char c)
+static void add_char(builder_t *b, char c, bool quoted)
 {
-    strbuf_push(&b->field.text, c);
-    b->field.started = true;
+    field_t *field = &b->field;
+
+    // экранируем, чтобы pattern.c не принял это за шаблон
+    if (quoted || c == '\\') {
+        strbuf_push(&field->pattern, '\\');
+    }
+    strbuf_push(&field->pattern, c);
+    strbuf_push(&field->text, c);
+    field->started = true;
+    if (!quoted && (c == '*' || c == '?' || c == '[')) {
+        field->has_glob = true;
+    }
 }
 
-// Поле готово: кладём в список. Пустое без кавычек не кладём.
+// шаблон заменяется найденными файлами, если они есть
 static void finish_field(builder_t *b)
 {
-    if (b->field.started) {
-        push_field(b->fields, strbuf_take(&b->field.text));
+    field_t *field = &b->field;
+
+    if (field->started) {
+        char **matches = NULL;
+        size_t count = 0;
+        if (field->has_glob) {
+            char *pattern = strbuf_take(&field->pattern);
+            pattern_expand(pattern, &matches, &count);
+            free(pattern);
+        }
+
+        if (count > 0) {
+            for (size_t i = 0; i < count; i++) {
+                push_field(b->fields, matches[i]);
+            }
+            free(matches);  // строки перешли в список полей
+        } else {
+            push_field(b->fields, strbuf_take(&field->text));
+            pattern_free(matches, count);
+        }
     }
-    strbuf_free(&b->field.text);
-    b->field = (field_t){0};
+    strbuf_free(&field->text);
+    strbuf_free(&field->pattern);
+    *field = (field_t){0};
 }
 
 static void push_field(fields_t *fields, char *text)

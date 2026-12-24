@@ -1,5 +1,4 @@
-// vars.c: таблица переменных. Обычный массив, поиск перебором:
-// переменных немного, этого хватает.
+// Таблица переменных: массив, поиск перебором.
 
 #include "vars.h"
 
@@ -26,7 +25,7 @@ void vars_import(vars_t *vars, char *const *environment)
         memcpy(name, environment[i], name_len);
         name[name_len] = '\0';
 
-        // имена не по правилам (бывают и такие) пропускаем
+        // недопустимые имена пропускаем
         if (vars_valid_name(name)) {
             vars_set(vars, name, equals + 1);
             vars_export(vars, name);
@@ -56,7 +55,7 @@ void vars_unset(vars_t *vars, const char *name)
     }
     free(var->name);
     free(var->value);
-    *var = vars->items[--vars->count];  // на место удалённой ставим последнюю
+    *var = vars->items[--vars->count];  // на её место последнюю
 }
 
 void vars_export(vars_t *vars, const char *name)

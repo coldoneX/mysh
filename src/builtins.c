@@ -369,7 +369,7 @@ static int builtin_wait(char *const argv[], exec_state_t *state)
     return status;
 }
 
-// Переменные (доп 1). У bash это name=value, по ТЗ упрощённо set name value.
+// по ТЗ set имя значение (в bash имя=значение)
 static int builtin_set(char *const argv[], exec_state_t *state)
 {
     if (count_args(argv) != 3) {
@@ -396,7 +396,6 @@ static int builtin_unset(char *const argv[], exec_state_t *state)
     return status;
 }
 
-// Переменная уйдёт в окружение программ, которые запустим после этого.
 static int builtin_export(char *const argv[], exec_state_t *state)
 {
     int status = EXIT_SUCCESS;

@@ -96,6 +96,16 @@ static const test_case_t TESTS[] = {
     {"без export", "set h hi; sh -c 'echo [$h]'", "[]\n", 0},
     {"плохое имя", "set 1a b", "", 1},
     {"ambiguous redirect", "set f 'a b'; echo x > $f", "", 1},
+
+    // доп 4: шаблоны имён файлов
+#define GLOB_DIR "rm -rf /tmp/mysh_g; mkdir -p /tmp/mysh_g/d; cd /tmp/mysh_g; touch a.c b.c b.h .h.c d/e.c; "
+    {"*", GLOB_DIR "echo *.c", "a.c b.c\n", 0},
+    {"[ ] и кавычки", GLOB_DIR "echo [ab].h '*.c' \\*.c", "b.h *.c *.c\n", 0},
+    {"нет совпадений", GLOB_DIR "echo *.xyz", "*.xyz\n", 0},
+    {"? и [!]", GLOB_DIR "echo ?.h [!a].c", "b.h b.c\n", 0},
+    {"точка явно", GLOB_DIR "echo .*", ".h.c\n", 0},
+    {"по частям пути", GLOB_DIR "echo */*.c", "d/e.c\n", 0},
+    {"шаблон из переменной", GLOB_DIR "set p '*.h'; echo $p \"$p\"", "b.h *.h\n", 0},
 };
 
 enum { TEST_COUNT = sizeof TESTS / sizeof TESTS[0] };

@@ -1,5 +1,5 @@
 // builtins.h: встроенные команды cd, pwd, echo, help, exit, exec, umask,
-// jobs, fg, bg, kill, wait, disown, а также set, unset, export (доп 1).
+// jobs, fg, bg, kill, wait, disown, set, unset, export.
 // exec обрабатывается в executor.c, потому что ему нужны перенаправления.
 // Командам передаётся exec_state_t: там таблица заданий, терминал
 // и флаг exit_requested для exit.

@@ -19,7 +19,7 @@
 #include "expand.h"
 #include "signals.h"
 
-extern char **environ;  // окружение процесса, его читает execvp
+extern char **environ;
 
 enum {
     EXIT_CANNOT_EXEC = 126,  // команда есть, но запустить нельзя (нет прав, каталог)
@@ -468,9 +468,8 @@ static void join_process_group(const exec_state_t *state, pid_t pgid, bool foreg
     }
 }
 
-// execvp ищет программу по PATH и передаёт ей environ. Поэтому перед ним
-// подменяем environ на экспортируемые переменные (доп 1). На macOS нет
-// execvpe, а так работает везде.
+// execvp берёт окружение из environ, поэтому подменяем его на наши
+// экспортированные переменные. execvpe на macOS нет.
 // Возвращается только при ошибке, с кодом 126 или 127.
 static int exec_program(char **argv, const exec_state_t *state)
 {
@@ -486,7 +485,7 @@ static int exec_program(char **argv, const exec_state_t *state)
     execvp(argv[0], argv);
     int err = errno;
 
-    // exec не удался: возвращаем старое окружение (это важно для exec в shell)
+    // не запустилось, возвращаем environ обратно
     environ = saved;
     vars_environ_free(envp);
 

@@ -21,7 +21,7 @@ typedef struct {
     bool interactive;     // работаем с терминалом, есть управление заданиями
     terminal_t terminal;
     job_table_t jobs;
-    vars_t vars;  // переменные (доп 1)
+    vars_t vars;
 } exec_state_t;
 
 // В интерактивном режиме забирает терминал себе (terminal.h).
