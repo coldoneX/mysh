@@ -9,6 +9,7 @@
 #include <stdbool.h>
 
 #include "ast.h"
+#include "history.h"
 #include "jobs.h"
 #include "terminal.h"
 #include "vars.h"
@@ -22,6 +23,7 @@ typedef struct {
     terminal_t terminal;
     job_table_t jobs;
     vars_t vars;
+    history_t *history;  // NULL, если не интерактивный режим
 } exec_state_t;
 
 // В интерактивном режиме забирает терминал себе (terminal.h).

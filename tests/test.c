@@ -106,6 +106,9 @@ static const test_case_t TESTS[] = {
     {"точка явно", GLOB_DIR "echo .*", ".h.c\n", 0},
     {"по частям пути", GLOB_DIR "echo */*.c", "d/e.c\n", 0},
     {"шаблон из переменной", GLOB_DIR "set p '*.h'; echo $p \"$p\"", "b.h *.h\n", 0},
+
+    // доп 2: без терминала истории нет, history ничего не выводит
+    {"history без терминала", "history", "", 0},
 };
 
 enum { TEST_COUNT = sizeof TESTS / sizeof TESTS[0] };

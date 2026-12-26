@@ -57,6 +57,7 @@ static int builtin_umask(char *const argv[], exec_state_t *state);
 static int builtin_set(char *const argv[], exec_state_t *state);
 static int builtin_unset(char *const argv[], exec_state_t *state);
 static int builtin_export(char *const argv[], exec_state_t *state);
+static int builtin_history(char *const argv[], exec_state_t *state);
 
 static const builtin_t BUILTINS[] = {
     {"cd", builtin_cd, "cd [каталог]", "сменить текущий каталог"},
@@ -75,6 +76,7 @@ static const builtin_t BUILTINS[] = {
     {"set", builtin_set, "set имя значение", "задать переменную"},
     {"unset", builtin_unset, "unset имя", "удалить переменную"},
     {"export", builtin_export, "export имя", "передавать переменную программам"},
+    {"history", builtin_history, "history", "вывести историю команд"},
 };
 
 #define BUILTIN_COUNT (sizeof BUILTINS / sizeof BUILTINS[0])
@@ -407,6 +409,19 @@ static int builtin_export(char *const argv[], exec_state_t *state)
         }
     }
     return status;
+}
+
+// номера с 1, формат как в bash
+static int builtin_history(char *const argv[], exec_state_t *state)
+{
+    (void)argv;
+    if (state->history == NULL) {
+        return EXIT_SUCCESS;  // без терминала истории нет
+    }
+    for (size_t i = 0; i < state->history->count; i++) {
+        printf("%5zu  %s\n", i + 1, state->history->entries[i]);
+    }
+    return EXIT_SUCCESS;
 }
 
 static bool check_name(const char *command, const char *name)

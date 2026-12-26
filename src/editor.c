@@ -1,7 +1,8 @@
 // editor.c: редактор строки. Сделан на основе моего terminal.c.
 // Строка лежит в strbuf_t, cursor это позиция в ней. После изменения
 // перерисовываем строку от курсора до конца и возвращаем курсор назад
-// escape-последовательностью \x1b[<n>D.
+// escape-последовательностью \x1b[<n>D. Если строка меняется целиком
+// (история, Ctrl-U), перерисовываем всю.
 
 #include "editor.h"
 
@@ -16,10 +17,17 @@
 
 // Коды клавиш: 0..255 обычные байты, дальше стрелки и прочее.
 enum {
+    KEY_CTRL_A = 0x01,
     KEY_CTRL_C = 0x03,
     KEY_CTRL_D = 0x04,
+    KEY_CTRL_E = 0x05,
     KEY_BACKSPACE_CTRL_H = 0x08,
     KEY_ENTER = '\n',
+    KEY_CTRL_K = 0x0b,
+    KEY_CTRL_L = 0x0c,
+    KEY_CTRL_R = 0x12,
+    KEY_CTRL_U = 0x15,
+    KEY_CTRL_W = 0x17,
     KEY_ESCAPE = 0x1b,
     KEY_DELETE_CHAR = 0x7f,  // так Backspace приходит почти во всех терминалах
     KEY_FIRST_PRINTABLE = 0x20,
@@ -27,9 +35,16 @@ enum {
 
     KEY_EOF = -1,        // конец ввода
     KEY_INTERRUPT = -2,  // Ctrl-C (пришёл SIGINT)
+    KEY_TIMEOUT = -3,    // за ESC ничего не пришло
     KEY_LEFT = 256,      // ESC [ D
     KEY_RIGHT,           // ESC [ C
-    KEY_UNKNOWN,         // другие ESC-последовательности, их пропускаем
+    KEY_UP,              // ESC [ A
+    KEY_DOWN,            // ESC [ B
+    KEY_HOME,            // ESC [ H, ESC [ 1 ~, ESC O H
+    KEY_END,             // ESC [ F, ESC [ 4 ~, ESC O F
+    KEY_DELETE,          // ESC [ 3 ~
+    KEY_ESCAPE_ALONE,    // просто Esc
+    KEY_UNKNOWN,         // остальные последовательности
 };
 
 enum {
@@ -37,26 +52,53 @@ enum {
     CSI_FINAL_MIN = 0x40,    // ESC [ ... заканчивается байтом из 0x40..0x7e
     CSI_FINAL_MAX = 0x7e,
     MOVE_TEXT_SIZE = 32,  // под строку "\x1b[<n>D"
+    CSI_PARAM_HOME = 1,   // ESC [ 1 ~ и ESC [ 7 ~ это Home
+    CSI_PARAM_HOME_ALT = 7,
+    CSI_PARAM_DELETE = 3,  // ESC [ 3 ~
+    CSI_PARAM_END = 4,     // ESC [ 4 ~ и ESC [ 8 ~ это End
+    CSI_PARAM_END_ALT = 8,
+    DECIMAL_BASE = 10,
 };
 
 typedef struct {
     strbuf_t text;
     size_t cursor;  // от 0 до text.len
-} line_t;
+    const char *prompt;
+    const history_t *history;
+    size_t hist_pos;  // номер строки истории, count - новая строка
+    char *saved;      // набранная строка до перехода в историю
+} editor_t;
+
+typedef enum {
+    SEARCH_ACCEPT,  // Enter
+    SEARCH_EDIT,    // Esc или стрелка
+} search_result_t;
 
 static int read_key(int fd);
 static int read_escape(int fd);
 static int read_byte(int fd, int timeout_ms);
-static void insert_char(line_t *line, char c);
-static void delete_before_cursor(line_t *line);
-static void redraw_tail(const line_t *line, size_t erase);
+static search_result_t search_history(editor_t *ed, int fd);
+static void draw_search(const char *query, const char *found);
+static const char *as_string(strbuf_t *buf);
+static void history_move(editor_t *ed, bool up);
+static void set_text(editor_t *ed, const char *text);
+static char *copy_text(const editor_t *ed);
+static void insert_char(editor_t *ed, char c);
+static void delete_before_cursor(editor_t *ed);
+static void delete_range(editor_t *ed, size_t from, size_t to);
+static size_t word_start(const editor_t *ed);
+static void redraw_line(const editor_t *ed);
+static void redraw_tail(const editor_t *ed, size_t erase);
 static void move_left(size_t count);
 static void write_text(const char *text, size_t len);
 static void write_str(const char *text);
 
-edit_status_t editor_read_line(terminal_t *terminal, const char *prompt, char **result)
+edit_status_t editor_read_line(terminal_t *terminal, const history_t *history, const char *prompt,
+                               char **result)
 {
-    line_t line = {0};
+    editor_t ed = {.prompt = prompt, .history = history};
+    ed.hist_pos = (history != NULL) ? history->count : 0;
+    edit_status_t status = EDIT_OK;
 
     terminal_set_raw(terminal, true);
     signals_take_sigint();  // старый Ctrl-C не должен сбросить новую строку
@@ -65,34 +107,94 @@ edit_status_t editor_read_line(terminal_t *terminal, const char *prompt, char **
     for (;;) {
         int key = read_key(terminal->fd);
 
+        if (key == KEY_CTRL_R && history != NULL) {
+            if (search_history(&ed, terminal->fd) == SEARCH_ACCEPT) {
+                key = KEY_ENTER;
+            } else {
+                continue;
+            }
+        }
         if (key == KEY_ENTER) {
             write_str("\n");
-            *result = strbuf_take(&line.text);
-            return EDIT_OK;
+            *result = strbuf_take(&ed.text);
+            break;
         }
         if (key == KEY_CTRL_C || key == KEY_INTERRUPT) {
             write_str("^C\n");
-            strbuf_free(&line.text);
-            return EDIT_INTERRUPT;
+            status = EDIT_INTERRUPT;
+            break;
         }
-        if (key == KEY_EOF || (key == KEY_CTRL_D && line.text.len == 0)) {
-            strbuf_free(&line.text);
-            return EDIT_EOF;
+        if (key == KEY_EOF || (key == KEY_CTRL_D && ed.text.len == 0)) {
+            status = EDIT_EOF;
+            break;
         }
 
-        if (key == KEY_LEFT && line.cursor > 0) {
-            line.cursor--;
-            write_str("\x1b[D");
-        } else if (key == KEY_RIGHT && line.cursor < line.text.len) {
-            line.cursor++;
-            write_str("\x1b[C");
-        } else if (key == KEY_DELETE_CHAR || key == KEY_BACKSPACE_CTRL_H) {
-            delete_before_cursor(&line);
-        } else if (key >= KEY_FIRST_PRINTABLE && key <= KEY_LAST_PRINTABLE) {
-            insert_char(&line, (char)key);
+        switch (key) {
+            case KEY_LEFT:
+                if (ed.cursor > 0) {
+                    ed.cursor--;
+                    write_str("\x1b[D");
+                }
+                break;
+            case KEY_RIGHT:
+                if (ed.cursor < ed.text.len) {
+                    ed.cursor++;
+                    write_str("\x1b[C");
+                }
+                break;
+            case KEY_HOME:
+            case KEY_CTRL_A:
+                move_left(ed.cursor);
+                ed.cursor = 0;
+                break;
+            case KEY_END:
+            case KEY_CTRL_E:
+                if (ed.cursor < ed.text.len) {
+                    write_text(ed.text.data + ed.cursor, ed.text.len - ed.cursor);
+                    ed.cursor = ed.text.len;
+                }
+                break;
+            case KEY_UP:
+            case KEY_DOWN:
+                history_move(&ed, key == KEY_UP);
+                break;
+            case KEY_DELETE_CHAR:
+            case KEY_BACKSPACE_CTRL_H:
+                delete_before_cursor(&ed);
+                break;
+            case KEY_DELETE:
+            case KEY_CTRL_D:  // на непустой строке удаляет символ
+                if (ed.cursor < ed.text.len) {
+                    delete_range(&ed, ed.cursor, ed.cursor + 1);
+                }
+                break;
+            case KEY_CTRL_W:
+                delete_range(&ed, word_start(&ed), ed.cursor);
+                break;
+            case KEY_CTRL_U:
+                delete_range(&ed, 0, ed.cursor);
+                break;
+            case KEY_CTRL_K:
+                delete_range(&ed, ed.cursor, ed.text.len);
+                break;
+            case KEY_CTRL_L:
+                write_str("\x1b[H\x1b[2J");  // очистка экрана
+                redraw_line(&ed);
+                break;
+            default:
+                if (key >= KEY_FIRST_PRINTABLE && key <= KEY_LAST_PRINTABLE) {
+                    insert_char(&ed, (char)key);
+                }
+                // всё остальное (Ctrl-\, Ctrl-Z и т.п.) просто пропускаем
+                break;
         }
-        // всё остальное (Ctrl-\, Ctrl-Z и т.п.) просто пропускаем
     }
+
+    if (status != EDIT_OK) {
+        strbuf_free(&ed.text);
+    }
+    free(ed.saved);
+    return status;
 }
 
 // Прочитать клавишу. Ctrl-C сюда приходит не байтом, а сигналом SIGINT
@@ -106,32 +208,61 @@ static int read_key(int fd)
     return byte;
 }
 
-// После ESC: ESC [ D и ESC [ C это стрелки. Другие последовательности
-// дочитываем до конца и пропускаем. Если после ESC ничего не пришло,
-// тоже пропускаем, долго не ждём.
+// ESC [ <число> <буква> или ESC O <буква>. Без продолжения это просто Esc
 static int read_escape(int fd)
 {
     int next = read_byte(fd, ESCAPE_TIMEOUT_MS);
+    if (next == KEY_TIMEOUT) {
+        return KEY_ESCAPE_ALONE;
+    }
+    if (next == 'O') {
+        int final = read_byte(fd, ESCAPE_TIMEOUT_MS);
+        return (final == 'H') ? KEY_HOME : (final == 'F') ? KEY_END : KEY_UNKNOWN;
+    }
     if (next != '[') {
-        return (next < 0 && next != KEY_EOF) ? next : KEY_UNKNOWN;
+        return (next == KEY_INTERRUPT || next == KEY_EOF) ? next : KEY_UNKNOWN;
     }
 
+    int param = 0;
     int final = read_byte(fd, ESCAPE_TIMEOUT_MS);
-    while (final >= 0 && (final < CSI_FINAL_MIN || final > CSI_FINAL_MAX)) {
+    while (final >= '0' && final <= '9') {
+        param = param * DECIMAL_BASE + (final - '0');
         final = read_byte(fd, ESCAPE_TIMEOUT_MS);
     }
-    if (final == 'D') {
-        return KEY_LEFT;
+    while (final >= 0 && (final < CSI_FINAL_MIN || final > CSI_FINAL_MAX)) {
+        final = read_byte(fd, ESCAPE_TIMEOUT_MS);  // остальное пропускаем
     }
-    if (final == 'C') {
-        return KEY_RIGHT;
+
+    switch (final) {
+        case 'A':
+            return KEY_UP;
+        case 'B':
+            return KEY_DOWN;
+        case 'C':
+            return KEY_RIGHT;
+        case 'D':
+            return KEY_LEFT;
+        case 'H':
+            return KEY_HOME;
+        case 'F':
+            return KEY_END;
+        case '~':
+            if (param == CSI_PARAM_HOME || param == CSI_PARAM_HOME_ALT) {
+                return KEY_HOME;
+            }
+            if (param == CSI_PARAM_END || param == CSI_PARAM_END_ALT) {
+                return KEY_END;
+            }
+            return (param == CSI_PARAM_DELETE) ? KEY_DELETE : KEY_UNKNOWN;
+        case KEY_INTERRUPT:
+            return KEY_INTERRUPT;
+        default:
+            return KEY_UNKNOWN;
     }
-    return (final == KEY_INTERRUPT) ? KEY_INTERRUPT : KEY_UNKNOWN;
 }
 
-// Прочитать один байт. timeout_ms < 0 значит ждать сколько угодно,
-// по таймауту KEY_UNKNOWN. Ждём через signals_wait_readable, чтобы
-// не пропустить Ctrl-C.
+// Прочитать один байт. timeout_ms < 0 значит ждать сколько угодно.
+// Ждём через signals_wait_readable, чтобы не пропустить Ctrl-C.
 static int read_byte(int fd, int timeout_ms)
 {
     for (;;) {
@@ -139,7 +270,7 @@ static int read_byte(int fd, int timeout_ms)
             case WAIT_READY:
                 break;
             case WAIT_TIMEOUT:
-                return KEY_UNKNOWN;
+                return KEY_TIMEOUT;
             case WAIT_INTERRUPTED:
                 return KEY_INTERRUPT;
             case WAIT_ERROR:
@@ -161,41 +292,180 @@ static int read_byte(int fd, int timeout_ms)
     }
 }
 
-// Вставка символа под курсор, остаток строки сдвигается вправо.
-static void insert_char(line_t *line, char c)
+// Ctrl-R: поиск по истории назад, повторный Ctrl-R ищет дальше
+static search_result_t search_history(editor_t *ed, int fd)
 {
-    strbuf_push(&line->text, c);  // чтобы в буфере было место ещё под один символ
-    memmove(line->text.data + line->cursor + 1, line->text.data + line->cursor,
-            line->text.len - 1 - line->cursor);
-    line->text.data[line->cursor] = c;
-    line->cursor++;
+    strbuf_t query = {0};
+    char *original = copy_text(ed);  // на случай отмены
+    size_t match = ed->history->count;
+    const char *found = "";
+    search_result_t result = SEARCH_EDIT;
 
-    // печатаем символ и остаток строки, курсор возвращаем
-    write_text(line->text.data + line->cursor - 1, 1);
-    redraw_tail(line, 0);
+    for (;;) {
+        draw_search(as_string(&query), found);
+        int key = read_key(fd);
+        size_t before = match;
+
+        if (key == KEY_ENTER || key == KEY_ESCAPE_ALONE || key == KEY_LEFT || key == KEY_RIGHT ||
+            key == KEY_UP || key == KEY_DOWN) {
+            set_text(ed, (found[0] != '\0') ? found : original);
+            result = (key == KEY_ENTER) ? SEARCH_ACCEPT : SEARCH_EDIT;
+            break;
+        }
+        if (key == KEY_CTRL_C || key == KEY_INTERRUPT || key == KEY_EOF) {
+            set_text(ed, original);  // отмена
+            break;
+        }
+
+        if (key == KEY_DELETE_CHAR || key == KEY_BACKSPACE_CTRL_H) {
+            if (query.len > 0) {
+                query.len--;
+            }
+            before = ed->history->count;  // запрос изменился, ищем с конца
+        } else if (key >= KEY_FIRST_PRINTABLE && key <= KEY_LAST_PRINTABLE) {
+            strbuf_push(&query, (char)key);
+            before = match + 1;  // текущая тоже подходит
+        } else if (key != KEY_CTRL_R) {
+            continue;
+        }
+
+        size_t index;
+        if (query.len > 0 && history_find(ed->history, as_string(&query), before, &index)) {
+            match = index;
+            found = ed->history->entries[index];
+        }
+    }
+
+    free(original);
+    strbuf_free(&query);
+    return result;
 }
 
-static void delete_before_cursor(line_t *line)
+// strbuf с '\0' на конце, длина не меняется
+static const char *as_string(strbuf_t *buf)
 {
-    if (line->cursor == 0) {
+    strbuf_push(buf, '\0');
+    buf->len--;
+    return buf->data;
+}
+
+static void draw_search(const char *query, const char *found)
+{
+    write_str("\r(reverse-i-search)'");
+    write_str(query);
+    write_str("': ");
+    write_str(found);
+    write_str("\x1b[K");
+}
+
+// стрелки вверх/вниз, набранная строка сохраняется в saved
+static void history_move(editor_t *ed, bool up)
+{
+    const history_t *history = ed->history;
+    if (history == NULL || (up && ed->hist_pos == 0) || (!up && ed->hist_pos >= history->count)) {
         return;
     }
-    memmove(line->text.data + line->cursor - 1, line->text.data + line->cursor,
-            line->text.len - line->cursor);
-    line->text.len--;
-    line->cursor--;
+    if (ed->hist_pos == history->count) {
+        free(ed->saved);
+        ed->saved = copy_text(ed);
+    }
+
+    ed->hist_pos = up ? ed->hist_pos - 1 : ed->hist_pos + 1;
+    if (ed->hist_pos == history->count) {
+        set_text(ed, ed->saved);
+    } else {
+        set_text(ed, history->entries[ed->hist_pos]);
+    }
+}
+
+// заменяет строку, курсор в конец
+static void set_text(editor_t *ed, const char *text)
+{
+    ed->text.len = 0;
+    strbuf_append(&ed->text, text);
+    ed->cursor = ed->text.len;
+    redraw_line(ed);
+}
+
+static char *copy_text(const editor_t *ed)
+{
+    char *copy = xmalloc(ed->text.len + 1);
+    if (ed->text.len > 0) {
+        memcpy(copy, ed->text.data, ed->text.len);
+    }
+    copy[ed->text.len] = '\0';
+    return copy;
+}
+
+// Вставка символа под курсор, остаток строки сдвигается вправо.
+static void insert_char(editor_t *ed, char c)
+{
+    strbuf_push(&ed->text, c);  // чтобы в буфере было место ещё под один символ
+    memmove(ed->text.data + ed->cursor + 1, ed->text.data + ed->cursor,
+            ed->text.len - 1 - ed->cursor);
+    ed->text.data[ed->cursor] = c;
+    ed->cursor++;
+
+    // печатаем символ и остаток строки, курсор возвращаем
+    write_text(ed->text.data + ed->cursor - 1, 1);
+    redraw_tail(ed, 0);
+}
+
+static void delete_before_cursor(editor_t *ed)
+{
+    if (ed->cursor == 0) {
+        return;
+    }
+    memmove(ed->text.data + ed->cursor - 1, ed->text.data + ed->cursor, ed->text.len - ed->cursor);
+    ed->text.len--;
+    ed->cursor--;
 
     write_str("\x1b[D");
-    redraw_tail(line, 1);
+    redraw_tail(ed, 1);
+}
+
+// удаляет [from, to), курсор на from
+static void delete_range(editor_t *ed, size_t from, size_t to)
+{
+    if (from >= to) {
+        return;
+    }
+    memmove(ed->text.data + from, ed->text.data + to, ed->text.len - to);
+    ed->text.len -= to - from;
+    ed->cursor = from;
+    redraw_line(ed);
+}
+
+// для Ctrl-W: начало слова перед курсором
+static size_t word_start(const editor_t *ed)
+{
+    size_t pos = ed->cursor;
+    while (pos > 0 && ed->text.data[pos - 1] == ' ') {
+        pos--;
+    }
+    while (pos > 0 && ed->text.data[pos - 1] != ' ') {
+        pos--;
+    }
+    return pos;
+}
+
+// \r, приглашение, текст, очистка хвоста, курсор на место
+static void redraw_line(const editor_t *ed)
+{
+    write_str("\r");
+    write_str(ed->prompt);
+    write_text(ed->text.data, ed->text.len);
+    write_str("\x1b[K");
+    move_left(ed->text.len - ed->cursor);
 }
 
 // Перерисовать строку от курсора до конца. Если erase > 0, ещё стереть
 // хвост после неё (\x1b[K). Потом вернуть курсор на место.
-static void redraw_tail(const line_t *line, size_t erase)
+static void redraw_tail(const editor_t *ed, size_t erase)
 {
-    size_t tail = line->text.len - line->cursor;
+    size_t tail = ed->text.len - ed->cursor;
 
-    write_text(line->text.data + line->cursor, tail);
+    write_text(ed->text.data + ed->cursor, tail);
     if (erase > 0) {
         write_str("\x1b[K");
     }

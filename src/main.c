@@ -26,6 +26,7 @@ enum {
 };
 
 static const char SECONDARY_PROMPT[] = "> ";
+#define HISTORY_FILE_NAME ".mysh_history"
 
 typedef enum {
     MODE_RUN,
@@ -60,6 +61,7 @@ static read_status_t read_line(input_t *input, bool continuation, char **line);
 static read_status_t read_interactive(input_t *input, bool continuation, char **line);
 static char *read_fd_line(int fd);
 static char *make_prompt(void);
+static void open_history(exec_state_t *state);
 static char *read_all_input(const options_t *options);
 
 int main(int argc, char **argv)
@@ -85,6 +87,10 @@ static int run_shell(const options_t *options)
         return EXIT_FAILURE;
     }
 
+    if (interactive) {
+        open_history(&state);
+    }
+
     input_t input = {.state = &state, .command = options->command};
     while (run_one_command(&input, &state) && !state.exit_requested) {
     }
@@ -94,6 +100,7 @@ static int run_shell(const options_t *options)
         terminal_restore(&state.terminal);
     }
     int status = state.last_status;
+    history_close(state.history);
     executor_state_free(&state);
     return status;
 }
@@ -201,11 +208,12 @@ static read_status_t read_interactive(input_t *input, bool continuation, char **
     }
 
     char *prompt = continuation ? xstrdup(SECONDARY_PROMPT) : make_prompt();
-    edit_status_t status = editor_read_line(&state->terminal, prompt, line);
+    edit_status_t status = editor_read_line(&state->terminal, state->history, prompt, line);
     free(prompt);
 
     switch (status) {
         case EDIT_OK:
+            history_add(state->history, *line);
             return READ_LINE;
         case EDIT_INTERRUPT:
             return READ_INTERRUPT;
@@ -249,6 +257,22 @@ static char *read_fd_line(int fd)
 }
 
 // Приглашение вида "/home/user$ ".
+// без HOME история только в памяти
+static void open_history(exec_state_t *state)
+{
+    const char *home = vars_get(&state->vars, "HOME");
+    if (home == NULL || home[0] == '\0') {
+        state->history = history_open(NULL);
+        return;
+    }
+    strbuf_t path = {0};
+    strbuf_append(&path, home);
+    strbuf_append(&path, "/" HISTORY_FILE_NAME);
+    char *file = strbuf_take(&path);
+    state->history = history_open(file);
+    free(file);
+}
+
 static char *make_prompt(void)
 {
     char cwd[PATH_MAX];

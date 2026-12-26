@@ -16,4 +16,4 @@ void pattern_expand(const char *pattern, char ***matches, size_t *count);
 
 void pattern_free(char **matches, size_t count);
 
-#endif  // MYSH_PATTERN_H
+#endif
