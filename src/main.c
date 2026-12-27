@@ -36,13 +36,13 @@ typedef enum {
 
 typedef struct {
     run_mode_t mode;
-    const char *command;  // строка после -c, иначе NULL
+    const char *command;  // строка после -c
 } options_t;
 
 // Откуда читаем команды.
 typedef struct {
     exec_state_t *state;
-    const char *command;  // для -c: строка отдаётся один раз
+    const char *command;
     bool command_done;
 } input_t;
 
@@ -105,8 +105,7 @@ static int run_shell(const options_t *options)
     return status;
 }
 
-// Прочитать одну команду (может занять несколько строк) и выполнить.
-// false, когда пора выходить.
+// Прочитать одну команду и выполнить.
 static bool run_one_command(input_t *input, exec_state_t *state)
 {
     strbuf_t text = {0};
@@ -125,7 +124,6 @@ static bool run_one_command(input_t *input, exec_state_t *state)
             strbuf_free(&text);
             return handle_eof(state, continuation);
         }
-        // разбираем вместе с '\n', иначе парсер не отличит "> f" от "echo a |"
         strbuf_append(&text, line);
         strbuf_push(&text, '\n');
         free(line);
@@ -197,7 +195,7 @@ static read_status_t read_line(input_t *input, bool continuation, char **line)
     return (*line != NULL) ? READ_LINE : READ_EOF;
 }
 
-// Перед приглашением печатаем, что случилось с фоновыми заданиями.
+// что случилось с фоновыми заданиями
 static read_status_t read_interactive(input_t *input, bool continuation, char **line)
 {
     exec_state_t *state = input->state;
@@ -208,7 +206,11 @@ static read_status_t read_interactive(input_t *input, bool continuation, char **
     }
 
     char *prompt = continuation ? xstrdup(SECONDARY_PROMPT) : make_prompt();
-    edit_status_t status = editor_read_line(&state->terminal, state->history, prompt, line);
+    editor_context_t context = {
+        .history = state->history,
+        .path = vars_get(&state->vars, "PATH"),
+    };
+    edit_status_t status = editor_read_line(&state->terminal, &context, prompt, line);
     free(prompt);
 
     switch (status) {
@@ -223,9 +225,7 @@ static read_status_t read_interactive(input_t *input, bool continuation, char **
     return READ_EOF;
 }
 
-// Прочитать строку из fd (без '\n'), NULL в конце ввода. Читаем по байту,
-// чтобы не забрать лишнее: следующие строки скрипта может читать запущенная
-// команда, например cat.
+// Прочитать строку из fd
 static char *read_fd_line(int fd)
 {
     strbuf_t text = {0};
@@ -256,8 +256,7 @@ static char *read_fd_line(int fd)
     return strbuf_take(&text);
 }
 
-// Приглашение вида "/home/user$ ".
-// без HOME история только в памяти
+// Приглашение типо "/home/user$ "
 static void open_history(exec_state_t *state)
 {
     const char *home = vars_get(&state->vars, "HOME");
@@ -301,7 +300,7 @@ static bool parse_options(int argc, char **argv, options_t *options)
     return true;
 }
 
-// --dump-tokens и --dump-ast: разобрать весь ввод и напечатать.
+// --dump-tokens и --dump-ast разобрать весь ввод и напечатать
 static int run_dump(const options_t *options)
 {
     char *source = read_all_input(options);

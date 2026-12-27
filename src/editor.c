@@ -1,9 +1,3 @@
-// editor.c: редактор строки. Сделан на основе моего terminal.c.
-// Строка лежит в strbuf_t, cursor это позиция в ней. После изменения
-// перерисовываем строку от курсора до конца и возвращаем курсор назад
-// escape-последовательностью \x1b[<n>D. Если строка меняется целиком
-// (история, Ctrl-U), перерисовываем всю.
-
 #include "editor.h"
 
 #include <errno.h>
@@ -12,15 +6,17 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "complete.h"
 #include "signals.h"
 #include "util.h"
 
-// Коды клавиш: 0..255 обычные байты, дальше стрелки и прочее.
+// Коды клавиш: 0-255 обычные байты, дальше стрелки и прочее.
 enum {
     KEY_CTRL_A = 0x01,
     KEY_CTRL_C = 0x03,
     KEY_CTRL_D = 0x04,
     KEY_CTRL_E = 0x05,
+    KEY_TAB = '\t',
     KEY_BACKSPACE_CTRL_H = 0x08,
     KEY_ENTER = '\n',
     KEY_CTRL_K = 0x0b,
@@ -49,13 +45,13 @@ enum {
 
 enum {
     ESCAPE_TIMEOUT_MS = 50,  // сколько ждать продолжения после ESC
-    CSI_FINAL_MIN = 0x40,    // ESC [ ... заканчивается байтом из 0x40..0x7e
+    CSI_FINAL_MIN = 0x40,
     CSI_FINAL_MAX = 0x7e,
-    MOVE_TEXT_SIZE = 32,  // под строку "\x1b[<n>D"
-    CSI_PARAM_HOME = 1,   // ESC [ 1 ~ и ESC [ 7 ~ это Home
+    MOVE_TEXT_SIZE = 32,
+    CSI_PARAM_HOME = 1,
     CSI_PARAM_HOME_ALT = 7,
-    CSI_PARAM_DELETE = 3,  // ESC [ 3 ~
-    CSI_PARAM_END = 4,     // ESC [ 4 ~ и ESC [ 8 ~ это End
+    CSI_PARAM_DELETE = 3,
+    CSI_PARAM_END = 4,
     CSI_PARAM_END_ALT = 8,
     DECIMAL_BASE = 10,
 };
@@ -65,8 +61,10 @@ typedef struct {
     size_t cursor;  // от 0 до text.len
     const char *prompt;
     const history_t *history;
-    size_t hist_pos;  // номер строки истории, count - новая строка
-    char *saved;      // набранная строка до перехода в историю
+    const char *path;  // PATH для Tab
+    size_t hist_pos;   // номер строки истории, count - новая строка
+    char *saved;       // набранная строка до перехода в историю
+    bool tab_again;    // следующий Tab покажет варианты
 } editor_t;
 
 typedef enum {
@@ -81,6 +79,8 @@ static search_result_t search_history(editor_t *ed, int fd);
 static void draw_search(const char *query, const char *found);
 static const char *as_string(strbuf_t *buf);
 static void history_move(editor_t *ed, bool up);
+static void complete_word(editor_t *ed);
+static void show_variants(const editor_t *ed, const completion_t *variants);
 static void set_text(editor_t *ed, const char *text);
 static char *copy_text(const editor_t *ed);
 static void insert_char(editor_t *ed, char c);
@@ -93,10 +93,11 @@ static void move_left(size_t count);
 static void write_text(const char *text, size_t len);
 static void write_str(const char *text);
 
-edit_status_t editor_read_line(terminal_t *terminal, const history_t *history, const char *prompt,
-                               char **result)
+edit_status_t editor_read_line(terminal_t *terminal, const editor_context_t *context,
+                               const char *prompt, char **result)
 {
-    editor_t ed = {.prompt = prompt, .history = history};
+    const history_t *history = context->history;
+    editor_t ed = {.prompt = prompt, .history = history, .path = context->path};
     ed.hist_pos = (history != NULL) ? history->count : 0;
     edit_status_t status = EDIT_OK;
 
@@ -129,7 +130,14 @@ edit_status_t editor_read_line(terminal_t *terminal, const history_t *history, c
             break;
         }
 
+        if (key != KEY_TAB) {
+            ed.tab_again = false;
+        }
+
         switch (key) {
+            case KEY_TAB:
+                complete_word(&ed);
+                break;
             case KEY_LEFT:
                 if (ed.cursor > 0) {
                     ed.cursor--;
@@ -197,8 +205,8 @@ edit_status_t editor_read_line(terminal_t *terminal, const history_t *history, c
     return status;
 }
 
-// Прочитать клавишу. Ctrl-C сюда приходит не байтом, а сигналом SIGINT
-// (ISIG включён), тогда возвращаем KEY_INTERRUPT.
+// Прочитать клавишу
+
 static int read_key(int fd)
 {
     int byte = read_byte(fd, -1);
@@ -261,8 +269,7 @@ static int read_escape(int fd)
     }
 }
 
-// Прочитать один байт. timeout_ms < 0 значит ждать сколько угодно.
-// Ждём через signals_wait_readable, чтобы не пропустить Ctrl-C.
+// Прочитать один байт. timeout_ms < 0 это ждать сколько угодно
 static int read_byte(int fd, int timeout_ms)
 {
     for (;;) {
@@ -292,7 +299,7 @@ static int read_byte(int fd, int timeout_ms)
     }
 }
 
-// Ctrl-R: поиск по истории назад, повторный Ctrl-R ищет дальше
+// Ctrl-R поиск по истории назад, повторный Ctrl-R ищет дальше
 static search_result_t search_history(editor_t *ed, int fd)
 {
     strbuf_t query = {0};
@@ -324,7 +331,7 @@ static search_result_t search_history(editor_t *ed, int fd)
             before = ed->history->count;  // запрос изменился, ищем с конца
         } else if (key >= KEY_FIRST_PRINTABLE && key <= KEY_LAST_PRINTABLE) {
             strbuf_push(&query, (char)key);
-            before = match + 1;  // текущая тоже подходит
+            before = match + 1;
         } else if (key != KEY_CTRL_R) {
             continue;
         }
@@ -378,6 +385,54 @@ static void history_move(editor_t *ed, bool up)
     }
 }
 
+// Tab: дописывает общее начало вариантов, второй Tab выводит список
+static void complete_word(editor_t *ed)
+{
+    char *line = copy_text(ed);
+    completion_t variants;
+    completion_find(line, ed->cursor, ed->path, &variants);
+
+    if (variants.count == 0) {
+        free(line);
+        completion_free(&variants);
+        return;
+    }
+
+    size_t old_len = ed->cursor - variants.start;
+    bool same = strlen(variants.text) == old_len &&
+                strncmp(variants.text, line + variants.start, old_len) == 0;
+    free(line);
+    if (!same) {
+        // старое слово заменяется новым
+        strbuf_t rebuilt = {0};
+        strbuf_append_n(&rebuilt, ed->text.data, variants.start);
+        strbuf_append(&rebuilt, variants.text);
+        size_t new_cursor = rebuilt.len;
+        strbuf_append_n(&rebuilt, ed->text.data + ed->cursor, ed->text.len - ed->cursor);
+        strbuf_free(&ed->text);
+        ed->text = rebuilt;
+        ed->cursor = new_cursor;
+        redraw_line(ed);
+        ed->tab_again = (variants.count > 1);
+    } else if (ed->tab_again && variants.count > 1) {
+        show_variants(ed, &variants);
+    } else {
+        ed->tab_again = true;
+    }
+    completion_free(&variants);
+}
+
+// список под строкой, потом строка заново
+static void show_variants(const editor_t *ed, const completion_t *variants)
+{
+    write_str("\n");
+    for (size_t i = 0; i < variants->count; i++) {
+        write_str(variants->names[i]);
+        write_str((i + 1 < variants->count) ? "  " : "\n");
+    }
+    redraw_line(ed);
+}
+
 // заменяет строку, курсор в конец
 static void set_text(editor_t *ed, const char *text)
 {
@@ -406,7 +461,6 @@ static void insert_char(editor_t *ed, char c)
     ed->text.data[ed->cursor] = c;
     ed->cursor++;
 
-    // печатаем символ и остаток строки, курсор возвращаем
     write_text(ed->text.data + ed->cursor - 1, 1);
     redraw_tail(ed, 0);
 }
@@ -436,7 +490,7 @@ static void delete_range(editor_t *ed, size_t from, size_t to)
     redraw_line(ed);
 }
 
-// для Ctrl-W: начало слова перед курсором
+// для Ctrl-W начало слова перед курсором
 static size_t word_start(const editor_t *ed)
 {
     size_t pos = ed->cursor;
@@ -459,8 +513,7 @@ static void redraw_line(const editor_t *ed)
     move_left(ed->text.len - ed->cursor);
 }
 
-// Перерисовать строку от курсора до конца. Если erase > 0, ещё стереть
-// хвост после неё (\x1b[K). Потом вернуть курсор на место.
+// Перерисовать строку от курсора до конца
 static void redraw_tail(const editor_t *ed, size_t erase)
 {
     size_t tail = ed->text.len - ed->cursor;
@@ -482,7 +535,7 @@ static void move_left(size_t count)
     write_str(text);
 }
 
-// Записать всё в stderr. write может записать не всё или прерваться (EINTR).
+// Записать всё в stderr. write может записать не всё или прерваться (EINTR)
 static void write_text(const char *text, size_t len)
 {
     while (len > 0) {

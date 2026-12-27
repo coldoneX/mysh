@@ -238,8 +238,6 @@ bool jobs_has_stopped(const job_table_t *table)
 
 void jobs_update(job_table_t *table)
 {
-    // WUNTRACED, чтобы узнать об остановке, WCONTINUED, чтобы узнать,
-    // что задание продолжили снаружи (kill -CONT)
     int flags = WNOHANG;
     if (table->job_control) {
         flags |= WUNTRACED | WCONTINUED;

@@ -1,6 +1,6 @@
-// builtins.c: встроенные команды.
-// Сверху таблица команд и builtin_run, потом сами команды, внизу общие
-// функции (поиск задания, разбор сигнала и т.п.).
+// встроенные команды
+// сверху таблица команд и builtin_run, потом сами команды, внизу общие функции (поиск задания,
+// разбор сигнала итд)
 
 #include "builtins.h"
 #include "util.h"
@@ -18,7 +18,7 @@
 
 #define EXIT_STATUS_MASK 0xFF  // код выхода берётся по модулю 256
 #define UMASK_MAX 07777        // максимум 4 восьмеричные цифры
-#define PERMISSION_BITS 0777   // rwxrwxrwx
+#define PERMISSION_BITS 0777
 #define OCTAL_BASE 8
 #define EXIT_NO_SUCH_JOB 127  // wait: такого задания или процесса нет
 #define EXIT_USAGE_ERROR 2
@@ -108,6 +108,16 @@ bool builtin_exists(const char *name)
     return find_builtin(name) != NULL;
 }
 
+size_t builtin_count(void)
+{
+    return BUILTIN_COUNT;
+}
+
+const char *builtin_name(size_t index)
+{
+    return BUILTINS[index].name;
+}
+
 int builtin_run(char *const argv[], exec_state_t *state)
 {
     const builtin_t *builtin = find_builtin(argv[0]);
@@ -162,7 +172,6 @@ static int builtin_echo(char *const argv[], exec_state_t *state)
 {
     (void)state;
 
-    // -n в начале, как в bash можно и "-n -n", и "-nn"
     size_t first = 1;
     bool newline = true;
     while (argv[first] != NULL && is_echo_option(argv[first])) {
@@ -190,8 +199,7 @@ static int builtin_help(char *const argv[], exec_state_t *state)
 
     printf("Встроенные команды mysh:\n");
     for (size_t i = 0; i < BUILTIN_COUNT; i++) {
-        // считаем символы, а не байты: русская буква в UTF-8 занимает 2 байта,
-        // второй байт не считаем
+        // считаем символы, а не байты
         const char *usage = BUILTINS[i].usage;
         size_t width = 0;
         for (const char *p = usage; *p != '\0'; p++) {
@@ -204,8 +212,7 @@ static int builtin_help(char *const argv[], exec_state_t *state)
     return EXIT_SUCCESS;
 }
 
-// Если есть остановленные задания, первый exit только предупреждает,
-// второй выходит.
+// Если есть остановленные задания, первый exit только предупреждает, второй выходит.
 static int builtin_exit(char *const argv[], exec_state_t *state)
 {
     size_t argc = count_args(argv);
@@ -262,8 +269,6 @@ static int builtin_fg(char *const argv[], exec_state_t *state)
     printf("%s\n", job->command != NULL ? job->command : "");
     flush_all();
 
-    // сначала отдаём терминал, потом SIGCONT, иначе процесс может сразу
-    // попробовать читать и получить SIGTTIN
     job->background = false;
     jobs_promote(&state->jobs, job->id);
     terminal_give(&state->terminal, job->pgid);
@@ -356,8 +361,7 @@ static int builtin_kill(char *const argv[], exec_state_t *state)
     return status;
 }
 
-// Без аргументов ждёт все задания и возвращает 0, с аргументом
-// возвращает код этого задания.
+// Без аргументов ждёт все задания и возвращает 0, с аргументом возвращает код этого задания.
 static int builtin_wait(char *const argv[], exec_state_t *state)
 {
     if (argv[1] == NULL) {
@@ -371,7 +375,7 @@ static int builtin_wait(char *const argv[], exec_state_t *state)
     return status;
 }
 
-// по ТЗ set имя значение (в bash имя=значение)
+// set имя значение
 static int builtin_set(char *const argv[], exec_state_t *state)
 {
     if (count_args(argv) != 3) {
@@ -411,7 +415,7 @@ static int builtin_export(char *const argv[], exec_state_t *state)
     return status;
 }
 
-// номера с 1, формат как в bash
+// номера с 1
 static int builtin_history(char *const argv[], exec_state_t *state)
 {
     (void)argv;
@@ -476,7 +480,7 @@ static bool require_job_control(const char *command, const exec_state_t *state)
     return true;
 }
 
-// Без аргумента текущее задание, иначе по номеру ("%n" или "n").
+// Без аргумента текущее задание, иначе по номеру
 static job_t *resolve_job(const char *command, const char *arg, const exec_state_t *state)
 {
     job_t *job;
@@ -499,7 +503,7 @@ static job_t *resolve_job(const char *command, const char *arg, const exec_state
     return job;
 }
 
-// Сигнал по номеру или имени (TERM, SIGTERM, term). -1, если не понятно.
+// Сигнал по номеру или имени
 static int parse_signal(const char *text)
 {
     if (isdigit((unsigned char)text[0])) {
@@ -536,7 +540,6 @@ static bool kill_target(const char *target, int sig, const exec_state_t *state)
             return false;
         }
 
-        // остановленный процесс SIGTERM не получит, пока его не продолжить
         if (was_stopped && (sig == SIGTERM || sig == SIGHUP)) {
             job_signal(job, SIGCONT);
         }
@@ -592,7 +595,7 @@ static int wait_for_target(const char *target, exec_state_t *state)
     return code;
 }
 
-// disown [%n], без аргумента берётся текущее задание.
+// disown [%n], без аргумента берётся текущее задание
 static int builtin_disown(char *const argv[], exec_state_t *state)
 {
     if (count_args(argv) > 2) {
@@ -609,13 +612,12 @@ static int builtin_disown(char *const argv[], exec_state_t *state)
     return EXIT_SUCCESS;
 }
 
-// umask без аргумента печатает маску как 0022.
+// umask без аргумента печатает маску как 0022
 static int builtin_umask(char *const argv[], exec_state_t *state)
 {
     (void)state;
 
     if (argv[1] == NULL) {
-        // umask не бывает с ошибкой. Узнать маску можно только поставив новую
         mode_t mask = umask(0);
         umask(mask);
         printf("%04o\n", (unsigned)mask);
@@ -628,12 +630,11 @@ static int builtin_umask(char *const argv[], exec_state_t *state)
         fprintf(stderr, "mysh: umask: %s: invalid octal number\n", argv[1]);
         return EXIT_FAILURE;
     }
-    // как в bash: 4-я цифра разрешена, но на права не влияет
+    // 4-я цифра разрешена, но на права не влияет
     umask((mode_t)mask & PERMISSION_BITS);
     return EXIT_SUCCESS;
 }
 
-// "-n", "-nn" это опция, а "-", "-x", "-ne" обычный текст.
 static bool is_echo_option(const char *arg)
 {
     if (arg[0] != '-' || arg[1] == '\0') {

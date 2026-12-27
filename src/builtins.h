@@ -1,8 +1,6 @@
 // builtins.h: встроенные команды cd, pwd, echo, help, exit, exec, umask,
 // jobs, fg, bg, kill, wait, disown, set, unset, export, history.
 // exec обрабатывается в executor.c, потому что ему нужны перенаправления.
-// Командам передаётся exec_state_t: там таблица заданий, терминал
-// и флаг exit_requested для exit.
 
 #ifndef MYSH_BUILTINS_H
 #define MYSH_BUILTINS_H
@@ -14,7 +12,11 @@
 
 bool builtin_exists(const char *name);
 
-// Выполнить встроенную команду argv[0]. Возвращает её код.
+// для Tab
+size_t builtin_count(void);
+const char *builtin_name(size_t index);
+
+// Выполнить встроенную команду argv[0], возвращает её код
 int builtin_run(char *const argv[], exec_state_t *state);
 
 #endif
